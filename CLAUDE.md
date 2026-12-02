@@ -13,6 +13,9 @@
 ## 저장
 - GitHub 에 올리는 건 내가 하자고 할 때만 해.
 - 기본 브랜치는 main 이야. 내 허락 없이 다른 브랜치를 만들지 마.
+- 이 PC 는 학원 PC 라 여러 GitHub 계정이 로그인돼 있어. 이 프로젝트의 커밋·푸시는 항상 gunbbang0924 계정으로 해.
+  - 이 저장소의 git 설정(.git/config)에 작성자와 푸시 계정이 gunbbang0924 로 고정돼 있어. 커밋·푸시 전에 `git config user.name` 이 gunbbang0924 인지 확인하고, 아니면 고친 뒤 진행해.
+  - gh 명령(PR, 이슈 등)을 쓸 때는 `gh auth status` 로 활성 계정을 보고, gunbbang0924 가 아니면 `gh auth switch -h github.com -u gunbbang0924` 로 바꾼 뒤 실행해.
 
 ## 지킬 것
 - 이 저장소는 누구나 볼 수 있는 공개 저장소야.

@@ -1,0 +1,934 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>클릭 불꽃놀이</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #05060d;
+    font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  canvas { display: block; cursor: crosshair; }
+
+  .guide {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%);
+    padding: 12px 20px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #e9ecff;
+    font-size: 15px;
+    line-height: 1.5;
+    text-align: center;
+    white-space: nowrap;
+    pointer-events: none;
+    backdrop-filter: blur(6px);
+    transition: opacity 0.8s;
+  }
+  .guide b { color: #ffd36b; font-weight: 700; }
+  .guide.dim { opacity: 0.35; }
+
+  .combo {
+    position: fixed;
+    top: 20px;
+    right: 24px;
+    color: #fff;
+    text-align: right;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.3s;
+  }
+  .combo.show { opacity: 1; }
+  .combo .num {
+    font-size: 40px;
+    font-weight: 800;
+    letter-spacing: -1px;
+    text-shadow: 0 0 18px currentColor;
+  }
+  .combo .label { font-size: 13px; opacity: 0.75; }
+  .combo .bar {
+    margin-top: 6px;
+    width: 140px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.15);
+    overflow: hidden;
+    margin-left: auto;
+  }
+  .combo .fill { height: 100%; width: 0; background: currentColor; border-radius: 3px; }
+
+  @media (max-width: 640px) {
+    .guide { font-size: 13px; white-space: normal; width: calc(100% - 64px); border-radius: 16px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+
+<div class="guide" id="guide">
+  🎆 화면을 <b>클릭</b>하면 불꽃이 터져요 · <b>빠르게 여러 번</b> 누를수록 커져요 · <b>12연속</b>이면 검객이 나타나요
+</div>
+
+<div class="combo" id="combo">
+  <div class="num" id="comboNum">x1</div>
+  <div class="label">연속 클릭 파워</div>
+  <div class="bar"><div class="fill" id="comboFill"></div></div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('sky');
+  const ctx = canvas.getContext('2d');
+  const guide = document.getElementById('guide');
+  const comboBox = document.getElementById('combo');
+  const comboNum = document.getElementById('comboNum');
+  const comboFill = document.getElementById('comboFill');
+
+  let W = 0, H = 0, DPR = 1, S = 1;   // S = 검객 크기 배율
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    S = Math.max(0.8, Math.min(H / 700, 1.4)) * 1.4;
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#05060d';
+    ctx.fillRect(0, 0, W, H);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+
+  // ── 색: 매번 다르게 (직전 색과 충분히 떨어진 색상환 위치를 고름) ──
+  let lastHue = Math.random() * 360;
+  function nextHue() {
+    lastHue = (lastHue + 70 + Math.random() * 140) % 360;
+    return lastHue;
+  }
+
+  // ── 연속 클릭 = 파워 ──
+  const COMBO_WINDOW = 900;   // 이 시간(ms) 안에 다시 누르면 연속으로 인정
+  const MAX_COMBO = 12;
+  let combo = 0;
+  let lastClick = 0;
+  const recentPoints = [];    // 최근에 터진 자리 (검객이 벨 목표)
+
+  // ── 입자 ──
+  const particles = [];
+  const MAX_PARTICLES = 4500;
+
+  class Spark {
+    constructor(x, y, vx, vy, hue, size, life, trailLen) {
+      this.x = x; this.y = y;
+      this.vx = vx; this.vy = vy;
+      this.hue = hue;
+      this.size = size;
+      this.life = life;
+      this.maxLife = life;
+      this.trail = [];
+      this.trailLen = trailLen;
+      this.twinkle = Math.random() < 0.35;
+    }
+    update(dt) {
+      this.trail.push(this.x, this.y);
+      if (this.trail.length > this.trailLen * 2) this.trail.splice(0, 2);
+
+      const drag = Math.pow(0.965, dt);       // 천천히 느려지며 흩어짐
+      this.vx *= drag;
+      this.vy = this.vy * drag + 0.035 * dt;  // 살짝 떨어지는 중력
+      this.x += this.vx * dt;
+      this.y += this.vy * dt;
+      this.life -= dt;
+    }
+    draw(ctx) {
+      const t = Math.max(this.life / this.maxLife, 0);
+      let alpha = t < 0.3 ? t / 0.3 : 1;
+      if (this.twinkle && t < 0.6) alpha *= 0.4 + Math.random() * 0.6;
+      const light = 55 + (1 - t) * 10;
+
+      // 꼬리처럼 남는 빛
+      const tr = this.trail;
+      const n = tr.length / 2;
+      if (n > 1) {
+        for (let i = 1; i < n; i++) {
+          const k = i / n;
+          ctx.strokeStyle = `hsla(${this.hue}, 100%, ${light}%, ${alpha * k * 0.55})`;
+          ctx.lineWidth = this.size * k;
+          ctx.beginPath();
+          ctx.moveTo(tr[(i - 1) * 2], tr[(i - 1) * 2 + 1]);
+          ctx.lineTo(tr[i * 2], tr[i * 2 + 1]);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = `hsla(${this.hue}, 100%, ${light}%, ${alpha * 0.6})`;
+        ctx.lineWidth = this.size;
+        ctx.beginPath();
+        ctx.moveTo(tr[tr.length - 2], tr[tr.length - 1]);
+        ctx.lineTo(this.x, this.y);
+        ctx.stroke();
+      }
+
+      // 빛나는 머리
+      ctx.fillStyle = `hsla(${this.hue}, 100%, ${Math.min(light + 20, 92)}%, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function addSpark(...args) {
+    if (particles.length > MAX_PARTICLES) particles.shift();
+    particles.push(new Spark(...args));
+  }
+
+  // 터지는 순간의 섬광
+  const flashes = [];
+
+  function explode(x, y, power, fixedHue) {
+    const hue = fixedHue ?? nextHue();
+    const hue2 = (hue + 30 + Math.random() * 40) % 360; // 보조색
+
+    const count = Math.round(70 + power * 28);
+    const speed = 2.4 + power * 0.42;
+    const size = 1.6 + power * 0.14;
+    const life = 85 + power * 9;
+    const trailLen = 8 + Math.round(power * 1.2);
+
+    // 모양도 조금씩 다르게
+    const shape = Math.random();
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.08;
+      let s;
+      if (shape < 0.45) s = speed * (0.55 + Math.random() * 0.45);        // 국화형
+      else if (shape < 0.75) s = speed * (i % 2 ? 1 : 0.55);              // 이중 링
+      else s = speed * Math.sqrt(Math.random());                           // 꽉 찬 공
+      const h = Math.random() < 0.8 ? hue : hue2;
+      addSpark(
+        x, y,
+        Math.cos(a) * s, Math.sin(a) * s,
+        h,
+        size * (0.7 + Math.random() * 0.6),
+        life * (0.75 + Math.random() * 0.5),
+        trailLen
+      );
+    }
+
+    // 파워가 크면 작은 터짐이 따라옴
+    if (power >= 5 && fixedHue === undefined) {
+      const extra = Math.min(Math.floor(power / 4), 3);
+      for (let j = 0; j < extra; j++) {
+        setTimeout(() => {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = 40 + power * 8;
+          miniBurst(x + Math.cos(ang) * dist, y + Math.sin(ang) * dist, (hue + 180) % 360, power);
+        }, 220 + j * 160);
+      }
+    }
+
+    flashes.push({ x, y, r: 30 + power * 10, hue, life: 1 });
+    return hue;
+  }
+
+  function miniBurst(x, y, hue, power) {
+    const n = 30 + power * 4;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = 1 + Math.random() * 1.8;
+      addSpark(x, y, Math.cos(a) * s, Math.sin(a) * s, hue, 1.4, 55 + Math.random() * 30, 6);
+    }
+    flashes.push({ x, y, r: 25, hue, life: 0.8 });
+  }
+
+  // ════════════════════════════════════════════════
+  //  12연속 비기: 검객이 나타나 불꽃을 베고, 시간차로 폭발
+  // ════════════════════════════════════════════════
+
+  // 불꽃 색에 어울리는 검술 (색상환 위치로 고름)
+  // hue = 그 검술에 어울리는 불꽃 색
+  const STYLES = [
+    { key: 'flame',   name: '홍련 업화',   sub: '불꽃의 검', hue: 8 },
+    { key: 'rock',    name: '천근 바위깨기', sub: '바위의 검', hue: 28 },
+    { key: 'sun',     name: '일륜 광환',   sub: '태양의 검', hue: 45 },
+    { key: 'thunder', name: '뇌명 섬광',   sub: '번개의 검', hue: 62 },
+    { key: 'wind',    name: '질풍 회오리', sub: '바람의 검', hue: 120 },
+    { key: 'mist',    name: '연무 환영베기', sub: '안개의 검', hue: 170 },
+    { key: 'water',   name: '청류 물보라', sub: '물결의 검', hue: 205 },
+    { key: 'sound',   name: '향명 공명파', sub: '울림의 검', hue: 250 },
+    { key: 'moon',    name: '월영 초승달', sub: '달빛의 검', hue: 285 },
+    { key: 'flower',  name: '화우 꽃보라', sub: '꽃잎의 검', hue: 325 },
+  ];
+
+  // 10가지를 섞어서 한 번씩 다 나온 뒤에야 다시 섞음 → 고르게 나옴
+  let styleBag = [];
+  let lastStyle = null;
+  function nextStyle() {
+    if (styleBag.length === 0) {
+      styleBag = STYLES.slice().sort(() => Math.random() - 0.5);
+      if (styleBag[styleBag.length - 1] === lastStyle) styleBag.unshift(styleBag.pop()); // 같은 게 연달아 안 나오게
+    }
+    lastStyle = styleBag.pop();
+    return lastStyle;
+  }
+
+  let finisher = null;   // 비기 진행 중이면 정보가 들어 있음
+  let shake = 0;
+
+  const hero = {
+    visible: false, x: 0, y: 0, gx: 0, gy: 0, dir: 1,
+    alpha: 0, targetAlpha: 0, blade: -0.6, swing: null, hue: 0,
+  };
+
+  function swingTo(to, dur) {
+    hero.swing = { from: hero.blade, to, start: performance.now(), dur };
+  }
+
+  // ── 바위 조각 (바위의 검에서 튀어 나와 떨어짐) ──
+  const rocks = [];
+  function spawnRocks(x, y, n, hue, power) {
+    for (let i = 0; i < n; i++) {
+      const pts = [];
+      const v = 5 + Math.floor(Math.random() * 3);
+      const r = rand(4, 10) * power * S * 0.75;
+      for (let j = 0; j < v; j++) {
+        const a = (j / v) * Math.PI * 2;
+        pts.push([Math.cos(a) * r * rand(0.6, 1), Math.sin(a) * r * rand(0.6, 1)]);
+      }
+      rocks.push({
+        x, y, pts, hue,
+        vx: rand(-3, 3) * power, vy: rand(-5, -1.5) * power,
+        rot: rand(0, 6), vr: rand(-0.15, 0.15),
+        life: rand(70, 110), maxLife: 110,
+        shade: rand(22, 38),
+      });
+    }
+  }
+  function updateDrawRocks(dt) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    for (let i = rocks.length - 1; i >= 0; i--) {
+      const r = rocks[i];
+      r.vy += 0.18 * dt;
+      r.x += r.vx * dt; r.y += r.vy * dt;
+      r.rot += r.vr * dt;
+      r.life -= dt;
+      if (r.life <= 0 || r.y > H + 60) { rocks.splice(i, 1); continue; }
+      const a = Math.min(1, r.life / 30);
+      ctx.save();
+      ctx.translate(r.x, r.y);
+      ctx.rotate(r.rot);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = `hsl(30, 12%, ${r.shade}%)`;
+      ctx.strokeStyle = `hsl(${r.hue}, 100%, 60%)`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      r.pts.forEach(([px, py], j) => j ? ctx.lineTo(px, py) : ctx.moveTo(px, py));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  // ── 베인 자국 ──
+  const slashes = [];
+
+  function makeSlash(x, y, angle, hue, style) {
+    const sl = {
+      x, y, a: angle, r: rand(120, 170) * S * 0.75, span: rand(1.0, 1.4),
+      hue, style, born: performance.now(), sweep: 150,
+      detonatedAt: null, moons: [], cracks: [], puffs: [],
+    };
+    if (style === 'moon') {
+      for (let i = 0; i < 5; i++) {
+        sl.moons.push({ dx: rand(-90, 90), dy: rand(-70, 70), r: rand(14, 30), a: rand(0, Math.PI * 2) });
+      }
+    }
+    if (style === 'rock') {
+      // 굵은 칼자국에서 뻗는 금 (모양이 깜빡이지 않게 미리 정해 둠)
+      for (let i = 0; i < 7; i++) {
+        sl.cracks.push({ t: rand(-0.9, 0.9), a: rand(-1.2, 1.2) + (Math.random() < 0.5 ? Math.PI / 2 : -Math.PI / 2), len: rand(18, 45), j: rand(-0.5, 0.5) });
+      }
+      spawnRocks(x, y, 8, hue, 1);
+    }
+    if (style === 'mist') {
+      for (let i = 0; i < 7; i++) {
+        sl.puffs.push({ dx: rand(-110, 110), dy: rand(-60, 60), r: rand(30, 60), sp: rand(-0.02, 0.02) });
+      }
+    }
+    slashes.push(sl);
+
+    // 베는 순간 튀는 불티
+    const n = Math.PI / 2;
+    const ox = x - Math.cos(sl.a - n) * sl.r;
+    const oy = y - Math.sin(sl.a - n) * sl.r;
+    for (let i = 0; i < 40; i++) {
+      const ang = sl.a - n - sl.span / 2 + sl.span * Math.random();
+      const px = ox + Math.cos(ang) * sl.r, py = oy + Math.sin(ang) * sl.r;
+      const sp = style === 'thunder' ? rand(1.5, 4) : style === 'flower' || style === 'wind' ? rand(0.4, 1.4) : rand(0.6, 2.2);
+      const va = ang + rand(-0.6, 0.6);
+      const h = style === 'thunder' && Math.random() < 0.4 ? 55 : hue + rand(-15, 15);
+      addSpark(px, py, Math.cos(va) * sp, Math.sin(va) * sp - 0.3, h, rand(1, 2.2), rand(40, 90), 5);
+    }
+    return sl;
+  }
+
+  // 초승달 모양 칼자국 (가운데가 굵고 양끝이 가늘게)
+  function crescent(ox, oy, r, a0, span, prog, thick, color) {
+    const N = 28;
+    const end = Math.max(1, Math.round(N * prog));
+    let px = ox + Math.cos(a0) * r, py = oy + Math.sin(a0) * r;
+    ctx.strokeStyle = color;
+    for (let i = 1; i <= end; i++) {
+      const t = i / N;
+      const ang = a0 + span * t;
+      const nx = ox + Math.cos(ang) * r, ny = oy + Math.sin(ang) * r;
+      ctx.lineWidth = thick * Math.sin(Math.PI * t) + 0.6;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(nx, ny);
+      ctx.stroke();
+      px = nx; py = ny;
+    }
+  }
+
+  function drawSlash(sl, now) {
+    const prog = Math.min((now - sl.born) / sl.sweep, 1);
+    let k;
+    if (sl.detonatedAt) {
+      k = 1.6 * (1 - (now - sl.detonatedAt) / 380);
+      if (k <= 0) return false;
+    } else {
+      k = prog < 1 ? 1.2 : 0.55 + 0.15 * Math.sin(now * 0.02);
+    }
+    const h = sl.hue;
+    const n = sl.a - Math.PI / 2;
+    const ox = sl.x - Math.cos(n) * sl.r;
+    const oy = sl.y - Math.sin(n) * sl.r;
+    const a0 = n - sl.span / 2;
+    const T = S * 0.75;
+
+    switch (sl.style) {
+      case 'flame':
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 22 * T, `hsla(${h}, 100%, 50%, ${0.45 * k})`);
+        crescent(ox, oy, sl.r * 0.97, a0, sl.span, prog, 11 * T, `hsla(${h + 25}, 100%, 62%, ${0.7 * k})`);
+        crescent(ox, oy, sl.r * 0.95, a0, sl.span, prog, 4 * T, `hsla(50, 100%, 88%, ${0.9 * k})`);
+        if (Math.random() < 0.35) {
+          const ang = a0 + sl.span * Math.random() * prog;
+          addSpark(ox + Math.cos(ang) * sl.r, oy + Math.sin(ang) * sl.r, rand(-0.4, 0.4), rand(-1.4, -0.4), h + rand(0, 30), 1.4, 40, 6);
+        }
+        break;
+
+      case 'water':
+        for (let i = 0; i < 3; i++) {
+          const rr = sl.r * (1 - i * 0.08) + Math.sin(now * 0.01 + i) * 3;
+          crescent(ox, oy, rr, a0 + i * 0.05, sl.span, prog, (14 - i * 4) * T, `hsla(${h + i * 8}, 100%, ${55 + i * 10}%, ${(0.6 - i * 0.12) * k})`);
+        }
+        crescent(ox, oy, sl.r * 1.0, a0, sl.span, prog, 3 * T, `hsla(${h}, 100%, 92%, ${0.85 * k})`);
+        break;
+
+      case 'thunder': {
+        const ax = Math.cos(sl.a), ay = Math.sin(sl.a);
+        const len = sl.r * 1.1 * prog;
+        const sx = sl.x - ax * sl.r * 1.1;   // 목표를 가로지르는 직선 번개
+        const sy = sl.y - ay * sl.r * 1.1;
+        const pts = [];
+        const segs = 12;
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          const off = (i === 0 || i === segs) ? 0 : rand(-16, 16) * T;
+          pts.push([sx + ax * len * 2 * t - ay * off, sy + ay * len * 2 * t + ax * off]);
+        }
+        for (const [w, c] of [[12 * T, `hsla(${h}, 100%, 55%, ${0.35 * k})`], [5 * T, `hsla(${h}, 100%, 70%, ${0.8 * k})`], [2 * T, `rgba(255,255,240,${k})`]]) {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (const p of pts) ctx.lineTo(p[0], p[1]);
+          ctx.stroke();
+        }
+        // 갈라지는 잔번개
+        if (Math.random() < 0.5) {
+          const p = pts[Math.floor(rand(2, segs - 2))];
+          ctx.strokeStyle = `hsla(${h}, 100%, 80%, ${0.6 * k})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(p[0], p[1]);
+          ctx.lineTo(p[0] + rand(-30, 30), p[1] + rand(-30, 30));
+          ctx.stroke();
+        }
+        break;
+      }
+
+      case 'wind':
+        for (let i = 0; i < 4; i++) {
+          const rr = sl.r * (0.82 + i * 0.12);
+          const sh = Math.sin(now * 0.015 + i * 1.7) * 0.08;
+          crescent(ox, oy, rr, a0 + sh + i * 0.06, sl.span * 0.9, prog, (6 - i) * T, `hsla(${h + i * 6}, 100%, ${60 + i * 6}%, ${(0.75 - i * 0.12) * k})`);
+        }
+        break;
+
+      case 'moon':
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 16 * T, `hsla(${h}, 90%, 55%, ${0.5 * k})`);
+        crescent(ox, oy, sl.r * 0.98, a0, sl.span, prog, 5 * T, `hsla(${h}, 100%, 88%, ${0.9 * k})`);
+        if (prog >= 1) {
+          for (const m of sl.moons) {
+            crescent(sl.x + m.dx * T, sl.y + m.dy * T, m.r * T, m.a, 2.2, 1, 5 * T, `hsla(${h + 20}, 100%, 75%, ${0.7 * k})`);
+          }
+        }
+        break;
+
+      case 'rock': {
+        // 묵직한 일직선 절단 + 사방으로 갈라지는 금
+        const ax = Math.cos(sl.a), ay = Math.sin(sl.a);
+        const half = sl.r * 1.0;
+        const ex = sl.x - ax * half + ax * half * 2 * prog, ey = sl.y - ay * half + ay * half * 2 * prog;
+        for (const [w, c] of [[20 * T, `hsla(${h}, 60%, 35%, ${0.5 * k})`], [9 * T, `hsla(${h}, 90%, 55%, ${0.75 * k})`], [3 * T, `hsla(40, 100%, 88%, ${0.9 * k})`]]) {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          ctx.moveTo(sl.x - ax * half, sl.y - ay * half);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+        }
+        if (prog >= 1) {
+          ctx.strokeStyle = `hsla(${h}, 90%, 60%, ${0.7 * k})`;
+          ctx.lineWidth = 2 * T;
+          for (const c of sl.cracks) {
+            const cx = sl.x + ax * half * c.t, cy = sl.y + ay * half * c.t;
+            const ca = sl.a + c.a;
+            const mx = cx + Math.cos(ca) * c.len * 0.5 * T, my = cy + Math.sin(ca) * c.len * 0.5 * T;
+            ctx.beginPath();
+            ctx.moveTo(cx, cy);
+            ctx.lineTo(mx, my);
+            ctx.lineTo(mx + Math.cos(ca + c.j) * c.len * 0.5 * T, my + Math.sin(ca + c.j) * c.len * 0.5 * T);
+            ctx.stroke();
+          }
+        }
+        break;
+      }
+
+      case 'sun': {
+        // 목표를 감싸며 도는 빛의 고리 + 햇살
+        const rr = sl.r * 0.6;
+        const start = sl.a;
+        for (const [w, c] of [[16 * T, `hsla(${h}, 100%, 50%, ${0.4 * k})`], [6 * T, `hsla(${h + 10}, 100%, 70%, ${0.8 * k})`], [2 * T, `hsla(55, 100%, 92%, ${k})`]]) {
+          ctx.strokeStyle = c;
+          ctx.lineWidth = w;
+          ctx.beginPath();
+          ctx.arc(sl.x, sl.y, rr, start, start + Math.PI * 2 * prog);
+          ctx.stroke();
+        }
+        if (prog >= 1) {
+          const spin = now * 0.001;
+          ctx.strokeStyle = `hsla(${h + 10}, 100%, 75%, ${0.6 * k})`;
+          for (let i = 0; i < 16; i++) {
+            const ra = spin + (i / 16) * Math.PI * 2;
+            const r1 = rr * 1.15, r2 = rr * (i % 2 ? 1.45 : 1.7);
+            ctx.lineWidth = (i % 2 ? 2 : 3.5) * T;
+            ctx.beginPath();
+            ctx.moveTo(sl.x + Math.cos(ra) * r1, sl.y + Math.sin(ra) * r1);
+            ctx.lineTo(sl.x + Math.cos(ra) * r2, sl.y + Math.sin(ra) * r2);
+            ctx.stroke();
+          }
+        }
+        break;
+      }
+
+      case 'mist':
+        // 흐릿하게 번지는 칼자국 + 떠다니는 안개
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 34 * T, `hsla(${h}, 60%, 70%, ${0.14 * k})`);
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 14 * T, `hsla(${h}, 70%, 80%, ${0.25 * k})`);
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 3 * T, `hsla(${h}, 100%, 94%, ${0.7 * k})`);
+        if (prog >= 1) {
+          for (const p of sl.puffs) {
+            const px = sl.x + (p.dx + Math.sin(now * 0.001 + p.dy) * 15) * T;
+            const py = sl.y + (p.dy + Math.cos(now * 0.0013 + p.dx) * 10) * T;
+            const g = ctx.createRadialGradient(px, py, 0, px, py, p.r * T);
+            g.addColorStop(0, `hsla(${h}, 50%, 75%, ${0.12 * k})`);
+            g.addColorStop(1, `hsla(${h}, 50%, 75%, 0)`);
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(px, py, p.r * T, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        break;
+
+      case 'sound': {
+        // 칼자국 + 퍼져 나가는 울림 고리
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 10 * T, `hsla(${h}, 100%, 62%, ${0.55 * k})`);
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 3 * T, `hsla(${h}, 100%, 90%, ${0.9 * k})`);
+        const age = (now - sl.born) / 700;
+        for (let i = 0; i < 3; i++) {
+          const ph = (age + i / 3) % 1;
+          ctx.strokeStyle = `hsla(${h + 15}, 100%, 72%, ${(1 - ph) * 0.6 * k})`;
+          ctx.lineWidth = 3 * T * (1 - ph) + 0.5;
+          ctx.setLineDash([10 * T, 7 * T]);
+          ctx.beginPath();
+          ctx.arc(sl.x, sl.y, sl.r * (0.2 + ph * 0.9), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        break;
+      }
+
+      case 'flower':
+        crescent(ox, oy, sl.r, a0, sl.span, prog, 14 * T, `hsla(${h}, 100%, 65%, ${0.5 * k})`);
+        crescent(ox, oy, sl.r * 0.98, a0, sl.span, prog, 4 * T, `hsla(${h}, 100%, 92%, ${0.9 * k})`);
+        if (Math.random() < 0.4) {
+          const ang = a0 + sl.span * Math.random() * prog;
+          addSpark(ox + Math.cos(ang) * sl.r, oy + Math.sin(ang) * sl.r, rand(-0.8, 0.8), rand(-0.6, 0.4), h + rand(-10, 10), 2.4, 70, 4);
+        }
+        break;
+    }
+    return true;
+  }
+
+  // ── 검객 그리기 (오른쪽을 보는 자세가 기본) ──
+  function drawHero(now) {
+    if (!hero.visible || hero.alpha <= 0.01) return;
+    const h = hero.hue;
+    const f = Math.sin(now * 0.012) * 4;          // 옷자락 펄럭임
+    const body = '#0a0a12';
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = hero.alpha;
+    ctx.translate(hero.x, hero.y);
+    ctx.scale(S * hero.dir, S);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = `hsl(${h}, 100%, 60%)`;
+    ctx.shadowBlur = 14;
+
+    // 겉옷 (뒤로 펄럭)
+    ctx.fillStyle = `hsl(${h}, 55%, 18%)`;
+    ctx.strokeStyle = `hsl(${h}, 95%, 60%)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-3, -78);
+    ctx.lineTo(13, -77);
+    ctx.quadraticCurveTo(19, -56, 17, -34);
+    ctx.lineTo(-30 + f, -28 + f * 0.4);
+    ctx.quadraticCurveTo(-16, -54, -3, -78);
+    ctx.fill();
+    ctx.stroke();
+
+    // 다리 (넓게 벌린 자세)
+    ctx.strokeStyle = body;
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(0, -44); ctx.lineTo(-14, -22); ctx.lineTo(-30, 0);
+    ctx.moveTo(0, -44); ctx.lineTo(16, -24); ctx.lineTo(26, 0);
+    ctx.stroke();
+
+    // 몸통
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.moveTo(0, -44); ctx.lineTo(5, -74);
+    ctx.stroke();
+
+    // 머리 + 묶은 머리카락
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.arc(9, -86, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(4, -90);
+    ctx.quadraticCurveTo(-8, -94 + f * 0.3, -20 + f, -84 + f * 0.5);
+    ctx.stroke();
+
+    // 머리띠 (검술 색)
+    ctx.strokeStyle = `hsl(${h}, 100%, 60%)`;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(2, -88); ctx.lineTo(16, -88);
+    ctx.moveTo(2, -88); ctx.quadraticCurveTo(-8, -86, -16 + f * 1.4, -80 + f);
+    ctx.stroke();
+
+    // 빛나는 눈
+    ctx.fillStyle = `hsl(${h}, 100%, 75%)`;
+    ctx.beginPath();
+    ctx.arc(13, -87, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 팔 + 칼
+    const armA = hero.blade * 0.55 + 0.25;
+    const hx = 7 + Math.cos(armA) * 20, hy = -73 + Math.sin(armA) * 20;
+    ctx.strokeStyle = body;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(7, -73); ctx.lineTo(hx, hy);
+    ctx.stroke();
+
+    const ca = Math.cos(hero.blade), sa = Math.sin(hero.blade);
+    // 손잡이
+    ctx.strokeStyle = '#2a1d14';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(hx - ca * 9, hy - sa * 9); ctx.lineTo(hx + ca * 3, hy + sa * 3);
+    ctx.stroke();
+    // 날밑
+    ctx.strokeStyle = `hsl(${h}, 70%, 45%)`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(hx + ca * 3 - sa * 4, hy + sa * 3 + ca * 4);
+    ctx.lineTo(hx + ca * 3 + sa * 4, hy + sa * 3 - ca * 4);
+    ctx.stroke();
+    // 칼날 (빛남)
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.shadowBlur = 20;
+    ctx.strokeStyle = `hsla(${h}, 100%, 60%, 0.7)`;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(hx + ca * 4, hy + sa * 4); ctx.lineTo(hx + ca * 62, hy + sa * 62);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function updateHero(now, dt) {
+    if (!hero.visible) return;
+    const k = Math.min(1, 0.32 * dt);
+    hero.x += (hero.gx - hero.x) * k;
+    hero.y += (hero.gy - hero.y) * k;
+    hero.alpha += (hero.targetAlpha - hero.alpha) * Math.min(1, 0.15 * dt);
+    if (hero.swing) {
+      const p = (now - hero.swing.start) / hero.swing.dur;
+      if (p >= 1) { hero.blade = hero.swing.to; hero.swing = null; }
+      else hero.blade = hero.swing.from + (hero.swing.to - hero.swing.from) * easeOut(p);
+    }
+  }
+
+  // ── 기술 이름 ──
+  function drawTitle(now) {
+    if (!finisher) return;
+    const t = now - finisher.start;
+    let a = Math.min(t / 300, 1);
+    if (finisher.titleOut) a *= Math.max(0, 1 - (now - finisher.titleOut) / 600);
+    if (a <= 0) return;
+    const size = Math.min(W * 0.09, 72);
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = `hsl(${finisher.hue}, 100%, 60%)`;
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = `hsla(${finisher.hue}, 100%, 85%, ${a * 0.8})`;
+    ctx.font = `600 ${Math.round(size * 0.32)}px "Malgun Gothic", sans-serif`;
+    ctx.fillText(`12연속 비기 · ${finisher.style.sub}`, W / 2, H * 0.14);
+    ctx.fillStyle = `hsla(${finisher.hue}, 100%, 92%, ${a})`;
+    ctx.font = `900 ${Math.round(size)}px "Malgun Gothic", sans-serif`;
+    const spread = 1 + (1 - Math.min(t / 500, 1)) * 0.6;   // 글자가 모이며 등장
+    const chars = [...finisher.style.name];
+    const gap = size * 1.05 * spread;
+    chars.forEach((c, i) => {
+      ctx.fillText(c, W / 2 + (i - (chars.length - 1) / 2) * gap, H * 0.14 + size * 0.85);
+    });
+    ctx.restore();
+  }
+
+  // ── 목표 고르기: 최근 터진 자리 중 서로 떨어진 곳 ──
+  function pickTargets() {
+    const out = [];
+    const far = (p) => out.every(q => Math.hypot(p.x - q.x, p.y - q.y) > 110);
+    const inside = (p) => p.x > 60 && p.x < W - 60 && p.y > H * 0.25 && p.y < H - 140;
+    for (let i = recentPoints.length - 1; i >= 0 && out.length < 6; i--) {
+      const p = recentPoints[i];
+      if (inside(p) && far(p)) out.push(p);
+    }
+    let tries = 0;
+    while (out.length < 5 && tries++ < 60) {
+      const p = { x: rand(W * 0.15, W * 0.85), y: rand(H * 0.3, H * 0.7) };
+      if (far(p)) out.push(p);
+    }
+    return out.sort((a, b) => a.x - b.x);    // 왼쪽부터 차례로 벰
+  }
+
+  function startFinisher(style) {
+    const now = performance.now();
+    const hue = style.hue;
+    finisher = { start: now, hue, style, titleOut: null };
+    const targets = pickTargets();
+    const made = [];
+
+    // 왼쪽 아래에서 등장
+    hero.visible = true;
+    hero.hue = hue;
+    hero.dir = 1;
+    hero.x = -80; hero.y = H - 30;
+    hero.gx = Math.max(90, W * 0.12); hero.gy = H - 30;
+    hero.alpha = 0; hero.targetAlpha = 1;
+    hero.blade = -0.5;
+    swingTo(-1.3, 500);                       // 칼을 뒤로 끌어 자세 잡기
+
+    const T0 = 750, STEP = 300;
+    targets.forEach((p, i) => {
+      setTimeout(() => {
+        const dir = i % 2 === 0 ? 1 : -1;
+        hero.dir = p.x >= hero.x ? 1 : -1;
+        hero.gx = p.x + hero.dir * 55 * S;
+        hero.gy = Math.min(p.y + 70 * S, H - 10);
+        hero.blade = -1.5;
+        swingTo(1.1, 170);
+        const ang = (hero.dir > 0 ? 0 : Math.PI) + rand(-0.7, 0.7) * dir;
+        made.push(makeSlash(p.x, p.y, ang, hue + rand(-12, 12), style.key));
+        flashes.push({ x: p.x, y: p.y, r: 40, hue, life: 0.7 });
+        shake = Math.max(shake, 5);
+      }, T0 + i * STEP);
+    });
+
+    // 칼을 거두고… 시간차로 폭발
+    const tEnd = T0 + targets.length * STEP + 250;
+    setTimeout(() => {
+      hero.dir = 1;
+      hero.gx = W * 0.5;
+      hero.gy = H - 30;
+      swingTo(2.5, 600);                      // 칼끝을 아래로 내려 거둠
+    }, tEnd);
+
+    const tBoom = tEnd + 750;
+    targets.forEach((p, i) => {
+      setTimeout(() => {
+        const sl = made[i];
+        if (sl) sl.detonatedAt = performance.now();
+        explode(p.x, p.y, 11, (hue + i * 8) % 360);
+        if (style.key === 'rock') spawnRocks(p.x, p.y, 12, hue, 1.6);   // 바위가 부서지며 터짐
+        miniBurst(p.x + rand(-40, 40), p.y + rand(-40, 40), (hue + 180) % 360, 6);
+        shake = 14;
+      }, tBoom + i * 170);
+    });
+
+    const tDone = tBoom + targets.length * 170 + 700;
+    setTimeout(() => { hero.targetAlpha = 0; if (finisher) finisher.titleOut = performance.now(); }, tDone);
+    setTimeout(() => {
+      hero.visible = false;
+      finisher = null;
+      slashes.length = 0;
+      comboBox.classList.remove('show');
+    }, tDone + 900);
+  }
+
+  // ── 입력 ──
+  let clicks = 0;
+  canvas.addEventListener('pointerdown', (e) => {
+    const now = performance.now();
+
+    if (finisher) {            // 비기 중에는 평범한 불꽃만
+      explode(e.clientX, e.clientY, 1);
+      return;
+    }
+
+    combo = (now - lastClick < COMBO_WINDOW) ? Math.min(combo + 1, MAX_COMBO) : 1;
+    lastClick = now;
+
+    // 12번째 불꽃은 이번에 나올 검술의 색으로 터짐
+    const style = combo >= MAX_COMBO ? nextStyle() : null;
+    const hue = explode(e.clientX, e.clientY, combo, style ? style.hue : undefined);
+    recentPoints.push({ x: e.clientX, y: e.clientY });
+    if (recentPoints.length > 12) recentPoints.shift();
+
+    clicks++;
+    if (clicks === 3) guide.classList.add('dim');
+    updateComboUI(hue);
+
+    if (style) {
+      comboNum.textContent = 'MAX!';
+      startFinisher(style);
+      combo = 0;
+    }
+  });
+
+  function updateComboUI(hue) {
+    comboBox.style.color = `hsl(${hue}, 100%, 70%)`;
+    comboNum.textContent = 'x' + combo;
+    comboFill.style.width = (combo / MAX_COMBO * 100) + '%';
+    comboBox.classList.toggle('show', combo >= 2);
+  }
+
+  // ── 그리기 ──
+  let prev = performance.now();
+  function frame(now) {
+    const dt = Math.min((now - prev) / 16.67, 3);
+    prev = now;
+
+    // 화면을 완전히 지우지 않고 살짝만 덮어서 잔상이 남게
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = finisher ? 'rgba(5, 6, 13, 0.24)' : 'rgba(5, 6, 13, 0.18)';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    if (shake > 0.3) {
+      ctx.translate(rand(-shake, shake), rand(-shake, shake));
+      shake *= Math.pow(0.85, dt);
+    }
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+
+    for (let i = flashes.length - 1; i >= 0; i--) {
+      const f = flashes[i];
+      const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * (1.6 - f.life * 0.6));
+      g.addColorStop(0, `hsla(${f.hue}, 100%, 85%, ${f.life * 0.55})`);
+      g.addColorStop(1, `hsla(${f.hue}, 100%, 50%, 0)`);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      f.life -= 0.06 * dt;
+      if (f.life <= 0) flashes.splice(i, 1);
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.update(dt);
+      p.draw(ctx);
+      if (p.life <= 0 || p.y > H + 50) particles.splice(i, 1);
+    }
+
+    for (let i = slashes.length - 1; i >= 0; i--) {
+      if (!drawSlash(slashes[i], now)) slashes.splice(i, 1);
+    }
+
+    updateDrawRocks(dt);
+    updateHero(now, dt);
+    drawHero(now);
+    ctx.restore();
+
+    drawTitle(now);
+
+    // 연속 클릭이 끊기면 파워 표시가 사라짐
+    if (!finisher && combo > 0 && now - lastClick > COMBO_WINDOW) {
+      combo = 0;
+      comboBox.classList.remove('show');
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // 처음 열었을 때 보여주는 환영 불꽃
+  setTimeout(() => explode(W * 0.5, H * 0.4, 2), 400);
+})();
+</script>
+</body>
+</html>
